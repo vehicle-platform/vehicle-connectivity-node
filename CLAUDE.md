@@ -23,7 +23,7 @@ This repo builds two ESP32-S3 images as separate build environments: the **bike*
 
 ## Bridge (to rt-core)
 
-Simple messaging with `vehicle-rt-core` (STM32H755 Cortex-M7, D-072) over SPI/UART (future target: SOME/IP). The message format is not yet finalized (Q-004; proposal: COBS + CRC16 + msg-id, defined in vehicle-defs) — leave a placeholder/TODO here; the real format will be settled once both repos design it together.
+Simple messaging with `vehicle-rt-core` (STM32H743ZI Cortex-M7, D-118) over SPI/UART (future target: SOME/IP). The message format is not yet finalized (Q-004; proposal: COBS + CRC16 + msg-id, defined in vehicle-defs) — leave a placeholder/TODO here; the real format will be settled once both repos design it together.
 
 Target state: connected to the platform CAN via TWAI (classic CAN, 500 kbps): receives rt-core's park-mode alarm (io-node is retired, D-072) and relays it over Wi-Fi, publishes its own heartbeat, not connected to the vehicle bus. Until rt-core takes over, the single TWAI is on the vehicle bus instead (temporary tester, see below), so no heartbeat is sent yet.
 
