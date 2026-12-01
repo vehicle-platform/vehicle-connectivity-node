@@ -4,7 +4,7 @@
 
 ## What this repo is
 
-Firmware running on **ESP32-S3**. Its role is narrow and clear: Wi-Fi/BLE connectivity (phone, server sync) and voice commands (ESP-SR, TinyML). This is where the currently working telemetry code **temporarily** lives — as the project progresses, the heavy work (telemetry/logging/UDS) will move to `vehicle-rt-core` (STM32H7), leaving only connectivity+voice here.
+Firmware running on **ESP32-S3**. Its role is narrow and clear: Wi-Fi/BLE connectivity (phone, server sync) and the handlebar push-to-talk input (the voice itself runs on the phone through the intercom; ESP-SR was dropped by D-121). This is where the currently working telemetry code **temporarily** lives — as the project progresses, the heavy work (telemetry/logging/UDS) will move to `vehicle-rt-core` (STM32H7), leaving only connectivity and rider input here.
 
 ## What this repo is NOT (scope boundary — the most important rule)
 
@@ -12,14 +12,14 @@ Firmware running on **ESP32-S3**. Its role is narrow and clear: Wi-Fi/BLE connec
 - Cornering EKF estimation, context classification, virtual dyno do NOT live here (target: `vehicle-rt-core`)
 - If a task would move outside this boundary, ask the user — "should we do this here or in rt-core."
 
-## Voice command subsystem
+## Voice trigger (D-047, D-121)
 
-- Uses Espressif's **official ESP-SR** framework (WakeNet + MultiNet). **Do not train your own model or build a TinyML pipeline from scratch** — MultiNet works with up to 300 words without retraining.
+- No voice recognition runs on this node: ESP-SR (WakeNet + MultiNet) was dropped by D-121. Voice runs on the phone through the Bluetooth intercom; this node only carries the push-to-talk trigger (see "Rider input" below).
 - Trigger: push-to-talk (handlebar button), NOT a wake word — a deliberate choice to avoid false triggers from wind noise. If a suggestion comes in to switch to a wake word because it "would be cooler," reject it; the rationale stays in a code comment.
 
 ## Two units (D-073)
 
-This repo builds two ESP32-S3 images as separate build environments: the **bike** unit (today the temporary vehicle-bus tester; later the platform bus ↔ BLE bridge to the phone and the helmet) and the **helmet** unit (visor HUD, helmet microphone, push-to-talk, ESP-SR voice, voice prompts; no CAN). HUD warnings are informational only; the safety outputs are the wired LED ring and mirror LEDs (D-041, D-072). The helmet env does not exist yet; its BLE frame is defined in vehicle-defs `ble/` first.
+This repo builds two ESP32-S3 images as separate build environments: the **bike** unit (today the temporary vehicle-bus tester; later the platform bus ↔ BLE bridge to the phone and the helmet) and the **helmet** unit (visor HUD only: the helmet microphone and ESP-SR were dropped by D-121, voice runs on the phone through the intercom; no CAN). HUD warnings are informational only; the safety outputs are the wired LED ring and mirror LEDs (D-041, D-072). The helmet env does not exist yet; its BLE frame is defined in vehicle-defs `ble/` first.
 
 ## Bridge (to rt-core)
 
