@@ -88,7 +88,7 @@
 #define UART2_RX_PIN    GPIO_NUM_18
 
 // Free GPIO used purely for loop-timing observation (oscilloscope / logic analyzer probe).
-// Not wired to any peripheral above (4,5,17,18 are taken; 1/2 are the IMU's I2C, see ImuModule).
+// Not wired to any peripheral above (4,5,17,18 are taken; 6/7 are the IMU's I2C, see ImuModule).
 #define DEBUG_LOOP_PIN  GPIO_NUM_8
 
 // G1.4 -- Task Watchdog Timer. If loop() ever stalls (a module hangs) for longer than
