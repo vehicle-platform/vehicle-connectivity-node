@@ -1,4 +1,5 @@
 #include "BLEServerModule.h"
+#include "RiderInputModule.h" // RIDER_PTT_GPIO (pairing window bypass default)
 #include <cstring>
 
 // G4.2 -- Real GATT-level security API (Bluedroid, esp32-arduino framework), not NimBLE.
@@ -30,6 +31,24 @@ static_assert(kLocalMaxMtu >= BLE_GATT_REQUESTED_MTU, "the node must accept the 
 #define DEVICE_INFO_SERVICE_UUID "0000180a-0000-1000-8000-00805f9b34fb"
 
 std::atomic<uint16_t> BLEServerModule::s_peerMtu{BLE_DEFAULT_MTU};
+std::atomic<bool> BLEServerModule::s_pairingWindowOpen{false};
+
+// D-157 item 1 / item 2: the node's IO capability is THE one config point. Just Works needs
+// NoInputNoOutput; once a bike display exists, change this to ESP_IO_CAP_IO (numeric
+// comparison), add ESP_LE_AUTH_REQ_MITM to kPairingAuthMode and answer onConfirmPIN().
+constexpr esp_ble_io_cap_t kPairingIoCap = ESP_IO_CAP_NONE;
+constexpr esp_ble_auth_req_t kPairingAuthMode = ESP_LE_AUTH_REQ_SC_BOND; // LE Secure Connections + bonding
+
+// Precondition of the pairing window: key on. This node has no key/KL15 input yet, so it is
+// "node powered" (see PairingPolicy.h; TODO(T28) source signal: ignition sense / rt-core key state).
+constexpr bool kPairingKeyOnPlaceholder = true;
+
+// Bring-up escape hatch: without the handlebar button (RIDER_PTT_GPIO = -1, pin not chosen,
+// Q-034) the window can never open, so no new phone could pair. Defaults to open in exactly that
+// case, with a warning at boot; once the pin is set the policy is enforced. -D CONN_PAIRING_ALWAYS_OPEN=0/1 overrides.
+#ifndef CONN_PAIRING_ALWAYS_OPEN
+#define CONN_PAIRING_ALWAYS_OPEN (RIDER_PTT_GPIO < 0)
+#endif
 
 namespace {
 // The GPS block's error base: the counters only grow, see GpsErrorCounters.
@@ -88,11 +107,20 @@ bool BLEServerModule::begin() {
     // accepts heap-allocated BLESecurity/BLE2902 objects. They are created once in
     // begin(), never freed or re-allocated, and this is not a safety path.
     BLESecurity* pSecurity = new BLESecurity();
-    pSecurity->setAuthenticationMode(ESP_LE_AUTH_REQ_SC_BOND);
-    pSecurity->setCapability(ESP_IO_CAP_NONE);
+    // D-157 / T28: pairing is accepted only inside the pairing window (onSecurityRequest);
+    // bonded phones re-encrypt with their stored key, and the bond list is capped at 4.
+    pSecurity->setAuthenticationMode(kPairingAuthMode);
+    pSecurity->setCapability(kPairingIoCap);
     pSecurity->setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
     pSecurity->setRespEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
     pSecurity->setKeySize(16);
+
+    BLEDevice::setSecurityCallbacks(this);
+    adoptStoredBonds();
+#if CONN_PAIRING_ALWAYS_OPEN
+    s_pairingWindowOpen.store(true, std::memory_order_relaxed);
+    Serial.println("[BLE WARNING] Pairing window bypass: no handlebar button (RIDER_PTT_GPIO unset), any phone may pair.");
+#endif
 
     // Create BLE Server instance
     _pServer = BLEDevice::createServer();
@@ -201,6 +229,50 @@ bool BLEServerModule::begin() {
     return true;
 }
 
+// BLE stack task. A pairing request reaches here only from a device the node holds no bond
+// for (a bonded one re-encrypts with its stored key and sends none), so the window decides.
+bool BLEServerModule::onSecurityRequest() {
+    bool allowed = pairingRequestAllowed(s_pairingWindowOpen.load(std::memory_order_relaxed));
+    Serial.println(allowed ? "[BLE] Pairing request accepted (window open)."
+                           : "[BLE] Pairing request refused (window closed).");
+    return allowed;
+}
+
+// BLE stack task. A new bond beyond the cap of 4 drops the oldest one from the stack's store.
+void BLEServerModule::onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) {
+    if (!cmpl.success) {
+        return;
+    }
+    uint8_t evicted[BondLedger::ADDR_BYTES];
+    if (_bondLedger.onBonded(cmpl.bd_addr, evicted)) {
+        esp_ble_remove_bond_device(evicted);
+        Serial.println("[BLE] Bond list full (4): the oldest bond was dropped.");
+    }
+}
+
+// begin(): the stack's stored bonds become the ledger (its list order is the only age left).
+// A store above the cap (written by an older build) is cut down to 4 at once.
+void BLEServerModule::adoptStoredBonds() {
+    int total = esp_ble_get_bond_device_num();
+    if (total <= 0) {
+        return;
+    }
+    esp_ble_bond_dev_t list[PAIRING_BOND_CAP + 8u]; // stack, bounded; surplus beyond it is ignored
+    int count = (total > (int)(sizeof(list) / sizeof(list[0]))) ? (int)(sizeof(list) / sizeof(list[0])) : total;
+    if (esp_ble_get_bond_device_list(&count, list) != ESP_OK) {
+        return;
+    }
+    // Newest last: keep the last PAIRING_BOND_CAP entries, remove the older surplus.
+    for (int i = 0; i < count; i++) {
+        if (!_bondLedger.adopt(list[i].bd_addr)) {
+            uint8_t oldest[BondLedger::ADDR_BYTES];
+            if (_bondLedger.onBonded(list[i].bd_addr, oldest)) {
+                esp_ble_remove_bond_device(oldest);
+            }
+        }
+    }
+}
+
 void BLEServerModule::onConnect(BLEServer* pServer) {
     // Runs on the BLE stack task -- do not touch SystemState here, just enqueue.
     // The BLE2902 value outlives the connection: clear the GPS subscription before the new
@@ -306,6 +378,19 @@ void BLEServerModule::update(SystemState& state) {
         _imuRing->clear();
         _imuRing->takeEvents();
     }
+
+    // D-157: feed the pairing window from the debounced handlebar button.
+#if !CONN_PAIRING_ALWAYS_OPEN
+    if (_riderInput) {
+        _pairingWindow.update(kPairingKeyOnPlaceholder, _riderInput->buttonDown(), (uint32_t)now);
+        bool open = _pairingWindow.isOpen();
+        s_pairingWindowOpen.store(open, std::memory_order_relaxed);
+        if (open != _windowLogged) {
+            _windowLogged = open;
+            Serial.println(open ? "[BLE] Pairing window open (60 s)." : "[BLE] Pairing window closed.");
+        }
+    }
+#endif
 
     if (!_deviceConnected && _riderInput) {
         _riderInput->clear(); // button events are for the current peer only, never replayed

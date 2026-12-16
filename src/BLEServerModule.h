@@ -5,6 +5,7 @@
 #include "BLETelemetryPacket.h"
 #include "GpsNotifyTracker.h"
 #include "ImuBlockPacket.h"
+#include "PairingPolicy.h"
 #include "RiderInputCore.h"
 #include "TelematicsParser.h"
 #include "VehicleSignalBlock.h"
@@ -33,7 +34,8 @@
  * Streams real-time telemetry packets to connected mobile devices (iOS / Android)
  * and receives smartphone telematics (music track info, turn-by-turn navigation data).
  */
-class BLEServerModule : public IProducerModule, public BLEServerCallbacks, public BLECharacteristicCallbacks {
+class BLEServerModule : public IProducerModule, public BLEServerCallbacks, public BLECharacteristicCallbacks,
+                        public BLESecurityCallbacks {
 private:
     BLEServer* _pServer = nullptr;
     BLECharacteristic* _pTxCharacteristic = nullptr;
@@ -76,6 +78,15 @@ private:
     uint8_t _vsigNext = 0; // table index the next period starts at
     uint8_t _vsigBlock[VSIG_BLOCK_MAX_BYTES] = {};
 
+    // Pairing policy (D-157, T28): the window is fed on the main loop task (update()); the
+    // security callbacks run on the BLE stack task, so the window state crosses as an atomic.
+    // The bond ledger is touched by the stack task only (begin() fills it before advertising).
+    PairingWindow _pairingWindow;
+    bool _windowLogged = false;
+    static std::atomic<bool> s_pairingWindowOpen;
+    BondLedger _bondLedger;
+    void adoptStoredBonds();
+
     // Negotiated ATT MTU of the current peer, written by the GATT event handler on the BLE
     // stack task and read by update() on the main loop task.
     static std::atomic<uint16_t> s_peerMtu;
@@ -104,6 +115,13 @@ public:
 
     // BLECharacteristicCallbacks
     void onWrite(BLECharacteristic* pCharacteristic) override;
+
+    // BLESecurityCallbacks (D-157). Just Works: no passkey exists, the first two never fire.
+    uint32_t onPassKeyRequest() override { return 0; }
+    void onPassKeyNotify(uint32_t) override {}
+    bool onSecurityRequest() override;
+    void onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) override;
+    bool onConfirmPIN(uint32_t) override { return false; } // numeric comparison: later, with a display
 };
 
 #endif // BLE_SERVER_MODULE_H
