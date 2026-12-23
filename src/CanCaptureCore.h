@@ -24,6 +24,9 @@
 //   S,END,<t_us>,frames=<n>,ids=<n>,overflow=<n>,lost=<n>,dropped=<n>
 //        closes a summary: frames seen, IDs tracked, frames of IDs beyond the table,
 //        frames lost by the driver, lines dropped because the serial buffer was full.
+//   # remote=<n> ...
+//        before an END line, only once remote (RTR) frames were seen: how many were skipped
+//        since the start. They carry no data, so they get no F line and no summary row.
 //   FINAL,...  the same rows and END line once, after 300 s of capture; the capture goes on.
 // Nothing here ever blocks: a line that does not fit the sink's free space is counted as
 // dropped (frame lines) or retried on the next pass (summary lines).
@@ -65,6 +68,7 @@ public:
             _finalAtUs = nowUs + CAPTURE_FINAL_AFTER_US;
         }
         _lost = _rx.rxLostCount();
+        _remote = _rx.remoteCount();
         emitSummary(); // first: a summary must not starve behind frame lines
         CanFrame frame;
         for (uint8_t n = 0; n < CAPTURE_MAX_FRAMES_PER_STEP; n++) {
@@ -103,6 +107,7 @@ private:
     uint32_t _droppedLines = 0;
     uint32_t _overflowFrames = 0;
     uint32_t _lost = 0;
+    uint32_t _remote = 0;
 
     CanIdStats _table[CAPTURE_TABLE_SIZE];
     uint8_t _used = 0;
@@ -113,6 +118,7 @@ private:
     bool _summaryActive = false;
     bool _summaryFinal = false;
     uint8_t _summaryRow = 0;
+    bool _summaryRemoteDone = false;
     uint64_t _summaryTimeUs = 0;
 
     // Fixed-size line builder: never writes past its buffer (cap sized for the longest line).
@@ -244,6 +250,7 @@ private:
         _summaryActive = true;
         _summaryFinal = final;
         _summaryRow = 0;
+        _summaryRemoteDone = false;
         _summaryTimeUs = nowUs;
         while (_nextSummaryUs <= nowUs) {
             _nextSummaryUs += CAPTURE_SUMMARY_PERIOD_US; // no catch-up burst after a stall
@@ -256,8 +263,11 @@ private:
         while (_summaryActive) {
             char buf[128];
             Line line(buf, sizeof(buf));
-            line.put(_summaryFinal ? "FINAL," : "S,");
             const bool row = _summaryRow < _used;
+            const bool remote = !row && !_summaryRemoteDone && _remote != 0;
+            if (!remote) {
+                line.put(_summaryFinal ? "FINAL," : "S,");
+            }
             if (row) {
                 const CanIdStats& e = _table[_summaryRow];
                 line.dec(_summaryTimeUs);
@@ -270,6 +280,10 @@ private:
                 line.put(',');
                 line.ms(e.count > 1 ? e.maxPeriodUs : CAPTURE_NO_PERIOD);
                 line.put(e.watched ? ",W" : ",-");
+            } else if (remote) {
+                line.put("# remote=");
+                line.dec(_remote);
+                line.put(" remote (RTR) frames skipped");
             } else {
                 line.put("END,");
                 line.dec(_summaryTimeUs);
@@ -291,6 +305,8 @@ private:
             _sink.write(line.data(), line.length());
             if (row) {
                 _summaryRow++;
+            } else if (remote) {
+                _summaryRemoteDone = true;
             } else {
                 _summaryActive = false;
             }

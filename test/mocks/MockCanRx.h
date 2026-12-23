@@ -13,6 +13,7 @@ public:
     bool failBegin = false;
     int beginCalls = 0;
     uint32_t lost = 0; // what rxLostCount() reports
+    uint32_t remote = 0; // what remoteCount() reports
 
     bool begin() override {
         beginCalls++;
@@ -29,6 +30,7 @@ public:
     }
 
     uint32_t rxLostCount() override { return lost; }
+    uint32_t remoteCount() override { return remote; }
 
     // --- Test-only control surface ---
 

@@ -27,6 +27,7 @@ typedef enum {
     TWAI_STATE_RECOVERING
 } twai_state_t;
 
+#define TWAI_ALERT_NONE 0x0u
 #define TWAI_ALERT_ERR_PASS 0x1u
 #define TWAI_ALERT_BUS_RECOVERED 0x2u
 #define TWAI_ALERT_ABOVE_ERR_WARN 0x4u

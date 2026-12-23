@@ -11,6 +11,11 @@
 #include "CanCaptureModule.cpp"
 #include "vehicle_cl250.c"
 
+// The real listen-only driver wrapper, against the TWAI driver stub.
+#define CONN_CAN_LISTEN_ONLY 1
+#include "hal/TwaiListenOnlyRx.h"
+#include "hal/TwaiListenOnlyRx.cpp"
+
 // Compile-level guarantee: the capture code only ever sees the receive-only interface. If
 // anything in CanCaptureModule.h / CanCaptureCore.h pulled in ICanBus (which can transmit),
 // its include guard would be defined here.
@@ -77,6 +82,7 @@ void setUp(void) {
     test_setMicros(0);
     Serial.written.clear();
     Serial.room = 1 << 20;
+    twaiStub() = TwaiStub();
 }
 void tearDown(void) {}
 
@@ -347,6 +353,54 @@ void test_module_unhealthy_when_the_driver_does_not_start(void) {
     TEST_ASSERT_FALSE(module.isHealthy());
 }
 
+static twai_message_t stubMsg(uint32_t id, uint8_t dlc, uint8_t fill, bool rtr) {
+    twai_message_t m = {};
+    m.rtr = rtr ? 1 : 0;
+    m.identifier = id;
+    m.data_length_code = dlc;
+    memset(m.data, fill, sizeof m.data);
+    return m;
+}
+
+void test_driver_never_hands_out_a_remote_frame_as_data(void) {
+    TwaiListenOnlyRx rx(GPIO_NUM_4, GPIO_NUM_5);
+    TEST_ASSERT_TRUE(rx.begin());
+    twaiStub().rx[0] = stubMsg(0x100u, 8, 0xAA, false);
+    twaiStub().rx[1] = stubMsg(0x200u, 8, 0, true);
+    twaiStub().rx[2] = stubMsg(0x300u, 2, 0x33, false);
+    twaiStub().rx[3] = stubMsg(0x200u, 8, 0, true);
+    twaiStub().rxCount = 4;
+    CanFrame f;
+    TEST_ASSERT_FALSE(rx.waitForFrame(1)); // 0x100 was queued: held, no wait
+    TEST_ASSERT_TRUE(rx.receive(f));
+    TEST_ASSERT_EQUAL_HEX32(0x100u, f.id);
+    TEST_ASSERT_FALSE(rx.waitForFrame(1)); // skips 0x200, holds 0x300
+    TEST_ASSERT_TRUE(rx.receive(f));
+    TEST_ASSERT_EQUAL_HEX32(0x300u, f.id);
+    TEST_ASSERT_EQUAL_HEX8(0x33, f.data[1]);
+    TEST_ASSERT_EQUAL_HEX8(0x00, f.data[2]);
+    TEST_ASSERT_FALSE(rx.receive(f));
+    TEST_ASSERT_EQUAL_UINT32(2u, rx.remoteCount());
+}
+
+void test_summary_names_skipped_remote_frames_in_a_comment_line(void) {
+    MockCanRx rx;
+    RecordingSink sink;
+    CanCaptureCore core(rx, sink);
+    core.step(0);
+    rx.remote = 3;
+    sink.room = 45; // room for the comment line, not for the END line
+    core.step(10 * kSec);
+    TEST_ASSERT_EQUAL(1, sink.lines().size());
+    TEST_ASSERT_TRUE(core.summaryActive());
+    sink.room = 1 << 20;
+    core.step(10 * kSec + 1);
+    const std::vector<std::string> lines = sink.lines();
+    TEST_ASSERT_EQUAL(2, lines.size());
+    TEST_ASSERT_EQUAL_STRING("# remote=3 remote (RTR) frames skipped", lines[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("S,END,10000000,frames=0,ids=0,overflow=0,lost=0,dropped=0", lines[1].c_str());
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_frame_lines_follow_the_documented_format);
@@ -363,5 +417,7 @@ int main(int, char**) {
     RUN_TEST(test_module_streams_through_serial_with_a_64_bit_clock);
     RUN_TEST(test_module_drops_lines_when_serial_has_no_room);
     RUN_TEST(test_module_unhealthy_when_the_driver_does_not_start);
+    RUN_TEST(test_driver_never_hands_out_a_remote_frame_as_data);
+    RUN_TEST(test_summary_names_skipped_remote_frames_in_a_comment_line);
     return UNITY_END();
 }
