@@ -3,6 +3,7 @@
 
 #include "IModule.h"
 #include "BLETelemetryPacket.h"
+#include "BleLink.h"
 #include "GpsNotifyTracker.h"
 #include "ImuBlockPacket.h"
 #include "PairingPolicy.h"
@@ -24,10 +25,10 @@
 // onConnect/onDisconnect/onWrite run in the NimBLE/Bluedroid stack's own FreeRTOS
 // task, not the Arduino main loop task. They used to write straight into the shared
 // SystemState while the main loop (Nextion/Logger/WiFi) read it concurrently with no
-// synchronization -- a real data race on state.telematics. Instead, callbacks now only
-// build a local TelematicsEvent (TelematicsParser.h) and push it onto _telematicsQueue;
-// only update() (running on the main loop task) ever reads xQueueReceive() and writes
-// SystemState.
+// synchronization -- a real data race on state.telematics. Instead, onWrite() only
+// builds a local TelematicsEvent (TelematicsParser.h) and pushes it onto _telematicsQueue, and
+// onConnect/onDisconnect only publish the link state (BleLink.h: a queue entry could be lost);
+// only update() (running on the main loop task) ever reads them and writes SystemState.
 
 /**
  * @brief Bluetooth Low Energy (BLE) Server module.
@@ -46,9 +47,7 @@ private:
     BLE2902* _pGpsCccd = nullptr;
 
     bool _initialized = false;
-    bool _deviceConnected = false;
-    bool _oldDeviceConnected = false;
-    unsigned long _disconnectedAtMs = 0;
+    BleLink _link; // written by the BLE stack task, polled by update()
     unsigned long _lastNotify = 0;
     uint8_t _txSeq = 0;  // G3.3 -- rolling telemetry sequence counter (v2 and v4 share it)
     uint8_t _rttIndex = 0; // D-058 -- DID table index of the next telemetry packet's round-trip record

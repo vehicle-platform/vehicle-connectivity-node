@@ -274,27 +274,17 @@ void BLEServerModule::adoptStoredBonds() {
 }
 
 void BLEServerModule::onConnect(BLEServer* pServer) {
-    // Runs on the BLE stack task -- do not touch SystemState here, just enqueue.
+    // Runs on the BLE stack task -- do not touch SystemState here, just publish.
     // The BLE2902 value outlives the connection: clear the GPS subscription before the new
     // peer can use it (this task also handles CCCD writes, so they cannot interleave).
     if (_pGpsCccd) {
         _pGpsCccd->setNotifications(false);
     }
-    TelematicsEvent evt;
-    evt.type = TelematicsEventType::CONNECTION;
-    evt.connected = true;
-    if (_telematicsQueue) {
-        xQueueSend(_telematicsQueue, &evt, 0);
-    }
+    _link.onConnect();
 }
 
 void BLEServerModule::onDisconnect(BLEServer* pServer) {
-    TelematicsEvent evt;
-    evt.type = TelematicsEventType::CONNECTION;
-    evt.connected = false;
-    if (_telematicsQueue) {
-        xQueueSend(_telematicsQueue, &evt, 0);
-    }
+    _link.onDisconnect(); // BLE stack task, see onConnect()
 }
 
 void BLEServerModule::onWrite(BLECharacteristic* pCharacteristic) {
@@ -316,32 +306,40 @@ void BLEServerModule::onWrite(BLECharacteristic* pCharacteristic) {
 void BLEServerModule::update(SystemState& state) {
     unsigned long now = millis();
 
-    // Drain every queued BLE-stack-task event here, on the main loop task -- the only
-    // place SystemState.telematics and _deviceConnected are written (G1.2).
+    const BleLink::Change linkChange = _link.poll((uint32_t)now);
+    const bool deviceConnected = _link.connected();
+    if (linkChange != BleLink::Change::NONE) {
+        state.telematics.phoneConnected = deviceConnected;
+        if (_riderInput) {
+            _riderInput->clear(); // also when one peer replaced another within one pass
+        }
+        if (_imuRing) {
+            _imuRing->clear();
+            _imuRing->takeEvents();
+        }
+        if (deviceConnected) {
+            _vsigNext = 0; // a new peer gets the table from its start
+            _gpsTracker.arm(state.gps.navPvtCount, gpsErrorCounters(state.gps));
+        } else {
+            _gpsTracker.disarm();
+        }
+    }
+
+    // Drain every queued telematics write here, on the main loop task -- the only place
+    // SystemState.telematics is written (G1.2).
     if (_telematicsQueue) {
         TelematicsEvent evt;
         while (xQueueReceive(_telematicsQueue, &evt, 0) == pdTRUE) {
-            if (evt.type == TelematicsEventType::CONNECTION) {
-                _deviceConnected = evt.connected;
-                state.telematics.phoneConnected = evt.connected;
-                if (evt.connected) {
-                    _vsigNext = 0; // a new peer gets the table from its start
-                    _gpsTracker.arm(state.gps.navPvtCount, gpsErrorCounters(state.gps));
-                } else {
-                    _gpsTracker.disarm();
-                }
-            } else {
-                if (evt.hasSong)     strncpy(state.telematics.songTitle, evt.songTitle, sizeof(state.telematics.songTitle) - 1);
-                if (evt.hasArtist)   strncpy(state.telematics.artistName, evt.artistName, sizeof(state.telematics.artistName) - 1);
-                if (evt.hasDistance) state.telematics.navDistance = evt.navDistance;
-                if (evt.hasIcon)     state.telematics.navIconID = evt.navIconID;
-            }
+            if (evt.hasSong)     strncpy(state.telematics.songTitle, evt.songTitle, sizeof(state.telematics.songTitle) - 1);
+            if (evt.hasArtist)   strncpy(state.telematics.artistName, evt.artistName, sizeof(state.telematics.artistName) - 1);
+            if (evt.hasDistance) state.telematics.navDistance = evt.navDistance;
+            if (evt.hasIcon)     state.telematics.navIconID = evt.navIconID;
         }
     }
 
     // Stream telemetry and IMU blocks at 10 Hz. Notifications are queued to the BLE stack
     // task and never wait for the phone, so this cannot hold up the CAN poller.
-    if (_deviceConnected && (now - _lastNotify >= 100)) {
+    if (deviceConnected && (now - _lastNotify >= 100)) {
         _lastNotify = now;
         uint16_t mtu = s_peerMtu.load(std::memory_order_relaxed);
         if (mtu != _loggedMtu) {
@@ -354,26 +352,26 @@ void BLEServerModule::update(SystemState& state) {
         }
         sendTelemetry(state, now, mtu);
         _imuDue = true;
-    } else if (_deviceConnected && _imuDue) {
+    } else if (deviceConnected && _imuDue) {
         // IMU blocks go out on the pass after the telemetry notify, so one loop pass never
         // carries more than IMU_MAX_BLOCKS_PER_NOTIFY notifications (CAN poller timing).
         _imuDue = false;
         sendImuBlocks(s_peerMtu.load(std::memory_order_relaxed));
-    } else if (_deviceConnected && (now - _lastVsigNotify >= BLE_VSIG_NOTIFY_PERIOD_MS)) {
+    } else if (deviceConnected && (now - _lastVsigNotify >= BLE_VSIG_NOTIFY_PERIOD_MS)) {
         // D-066 item 4: vehicle-signal blocks on a pass of their own, at most
         // BLE_VSIG_MAX_BLOCKS_PER_PERIOD (3) notifications, like the IMU pass (D-053).
         _lastVsigNotify = now;
         sendVehicleSignalBlocks(state, now, s_peerMtu.load(std::memory_order_relaxed));
-    } else if (_deviceConnected && _riderInput && _riderInput->pending()) {
+    } else if (deviceConnected && _riderInput && _riderInput->pending()) {
         // A button event is rare: one block on a pass of its own, so a pass still carries at
         // most IMU_MAX_BLOCKS_PER_NOTIFY notifications (D-053). GPS follows on the next pass.
         sendRiderInputBlock();
-    } else if (_deviceConnected) {
+    } else if (deviceConnected) {
         // GPS comes after telemetry and IMU in this chain, so a pass still carries at most
         // IMU_MAX_BLOCKS_PER_NOTIFY notifications (D-053). One block per NAV-PVT, at most one
         // per pass; GpsNotifyTracker spaces them and keeps a held PVT for a later pass.
         sendGpsBlock(state, now, s_peerMtu.load(std::memory_order_relaxed));
-    } else if (!_deviceConnected && _imuRing) {
+    } else if (!deviceConnected && _imuRing) {
         // Nobody to send to: a new connection starts with fresh samples and no old events.
         _imuRing->clear();
         _imuRing->takeEvents();
@@ -392,25 +390,14 @@ void BLEServerModule::update(SystemState& state) {
     }
 #endif
 
-    if (!_deviceConnected && _riderInput) {
+    if (!deviceConnected && _riderInput) {
         _riderInput->clear(); // button events are for the current peer only, never replayed
     }
 
     // Auto-restart BLE advertising upon disconnection so phone can reconnect. Waits 500 ms
     // without blocking the loop (the legacy delay(500) stalled the CAN poller).
-    if (!_deviceConnected && _oldDeviceConnected) {
-        if (_disconnectedAtMs == 0) {
-            _disconnectedAtMs = now == 0 ? 1 : now;
-        } else if (now - _disconnectedAtMs >= 500) {
-            _pServer->startAdvertising();
-            _oldDeviceConnected = _deviceConnected;
-            _disconnectedAtMs = 0;
-        }
-    }
-
-    if (_deviceConnected && !_oldDeviceConnected) {
-        _oldDeviceConnected = _deviceConnected;
-        _disconnectedAtMs = 0;
+    if (_link.advertisingDue((uint32_t)now)) {
+        _pServer->startAdvertising();
     }
 }
 

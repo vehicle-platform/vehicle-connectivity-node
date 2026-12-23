@@ -66,7 +66,6 @@ bool parseDecimal(const uint8_t* data, size_t len, size_t start, long& value) {
 
 bool parseTelematicsWrite(const uint8_t* data, size_t len, TelematicsEvent& out) {
     out = TelematicsEvent();
-    out.type = TelematicsEventType::DATA;
     if (data == nullptr || len == 0 || len > kTelematicsMaxWrite) {
         return false;
     }
