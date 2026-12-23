@@ -34,6 +34,12 @@ public:
      * @brief Frames the driver lost since begin() because its RX queue or FIFO was full.
      */
     virtual uint32_t rxLostCount() = 0;
+
+    /**
+     * @brief Remote (RTR) frames receive() skipped since begin(). They carry a DLC but no
+     * data, so they are counted here and never handed out as data frames.
+     */
+    virtual uint32_t remoteCount() = 0;
 };
 
 #endif // I_CAN_RX_H

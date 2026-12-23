@@ -39,8 +39,27 @@ void TwaiListenOnlyRx::copyFrame(const twai_message_t& msg, CanFrame& frame) {
     frame.extended = msg.extd != 0;
     frame.dlc = msg.data_length_code > 8 ? 8 : msg.data_length_code;
     for (int i = 0; i < 8; i++) {
-        frame.data[i] = msg.data[i];
+        frame.data[i] = (i < frame.dlc) ? msg.data[i] : 0; // nothing past the DLC is passed on
     }
+}
+
+// The next queued data frame. Remote (RTR) frames are counted and skipped, like in the
+// tester's TwaiCanBus: they have no data field and the driver leaves msg.data untouched, so
+// passed on they would show the bytes of an older frame. Only the first read may wait, and
+// the loop is bounded by the queue depth.
+bool TwaiListenOnlyRx::takeDataFrame(twai_message_t& msg, TickType_t ticks) {
+    for (uint32_t n = 0; n < kRxQueueLen; n++) {
+        if (twai_receive(&msg, n == 0 ? ticks : 0) != ESP_OK) {
+            return false;
+        }
+        if (!msg.rtr) {
+            return true;
+        }
+        if (_remote < UINT32_MAX) {
+            _remote++;
+        }
+    }
+    return false;
 }
 
 bool TwaiListenOnlyRx::receive(CanFrame& frame) {
@@ -49,8 +68,8 @@ bool TwaiListenOnlyRx::receive(CanFrame& frame) {
         copyFrame(_heldMsg, frame);
         return true;
     }
-    twai_message_t rxMsg;
-    if (!_installed || twai_receive(&rxMsg, 0) != ESP_OK) {
+    twai_message_t rxMsg = {};
+    if (!_installed || !takeDataFrame(rxMsg, 0)) {
         return false;
     }
     copyFrame(rxMsg, frame);
@@ -65,7 +84,7 @@ bool TwaiListenOnlyRx::waitForFrame(uint32_t timeoutMs) {
         vTaskDelay(pdMS_TO_TICKS(timeoutMs));
         return true;
     }
-    if (twai_receive(&_heldMsg, 0) == ESP_OK) {
+    if (takeDataFrame(_heldMsg, 0)) {
         _held = true;
         return false; // a frame was already queued: no wait
     }
@@ -73,7 +92,7 @@ bool TwaiListenOnlyRx::waitForFrame(uint32_t timeoutMs) {
     if (ticks == 0) {
         ticks = 1;
     }
-    _held = twai_receive(&_heldMsg, ticks) == ESP_OK;
+    _held = takeDataFrame(_heldMsg, ticks);
     return true;
 }
 
