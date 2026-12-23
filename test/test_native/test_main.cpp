@@ -939,6 +939,17 @@ void test_telematics_partial_write_does_not_touch_other_fields(void) {
     TEST_ASSERT_EQUAL_STRING("", evt.songTitle);
 }
 
+void test_telematics_key_inside_a_name_is_not_a_field(void) {
+    bool ok = false;
+    TelematicsEvent evt = parseTelematics("SONG:My DIST:9 ARTIST:x|ARTIST:ICON:4| DIST:200", ok);
+    TEST_ASSERT_TRUE(ok);
+    TEST_ASSERT_EQUAL_STRING("My DIST:9 ARTIST:x", evt.songTitle);
+    TEST_ASSERT_EQUAL_STRING("ICON:4", evt.artistName);
+    TEST_ASSERT_TRUE(evt.hasDistance);
+    TEST_ASSERT_EQUAL_UINT16(200, evt.navDistance); // blanks after the separator are fine
+    TEST_ASSERT_FALSE(evt.hasIcon);
+}
+
 void test_telematics_write_without_nul_terminator(void) {
     uint8_t buf[32];
     memcpy(buf, "SONG:Holiday", 12);
@@ -1012,6 +1023,7 @@ int main(int, char**) {
     RUN_TEST(test_telematics_dist_range_and_syntax);
     RUN_TEST(test_telematics_icon_range);
     RUN_TEST(test_telematics_partial_write_does_not_touch_other_fields);
+    RUN_TEST(test_telematics_key_inside_a_name_is_not_a_field);
     RUN_TEST(test_telematics_write_without_nul_terminator);
     RUN_TEST(test_telematics_write_over_the_max_is_dropped);
     return UNITY_END();

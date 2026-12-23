@@ -2,13 +2,23 @@
 
 namespace {
 
-// First occurrence of `key` in data[0..len), or nullptr. Unlike strstr this never looks
-// past `len` and needs no terminator.
+// First field of data[0..len) that starts with `key`, or nullptr. A field starts at the
+// beginning or after a '|' (blanks before the key are skipped), so a song or artist name that
+// contains a key ("DIST:") is never read as one. Never looks past `len`, needs no terminator.
 const uint8_t* findKey(const uint8_t* data, size_t len, const char* key, size_t keyLen) {
     if (len < keyLen) {
         return nullptr;
     }
+    bool fieldStart = true;
     for (size_t i = 0; i + keyLen <= len; i++) {
+        if (data[i] == '|') {
+            fieldStart = true;
+            continue;
+        }
+        if (!fieldStart || data[i] == ' ' || data[i] == '\t') {
+            continue; // inside a value, or blanks before the key
+        }
+        fieldStart = false;
         size_t k = 0;
         while (k < keyLen && data[i + k] == (uint8_t)key[k]) {
             k++;

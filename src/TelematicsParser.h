@@ -40,8 +40,8 @@ struct TelematicsEvent {
  * @brief Parses one telematics BLE write into `out`.
  *
  * Fields "SONG:", "ARTIST:", "DIST:" and "ICON:" may appear in any order, separated by
- * '|'. SONG/ARTIST take up to 31 characters up to the next '|' or the end and are always
- * NUL-terminated. DIST/ICON are decimal integers; DIST must fit uint16_t and ICON uint8_t
+ * '|'; a key counts only at the start of a field. SONG/ARTIST take up to 31 characters up to
+ * the next '|' or the end and are always NUL-terminated. DIST/ICON are decimal integers; DIST must fit uint16_t and ICON uint8_t
  * (an out-of-range value is rejected instead of wrapping). A field that is absent or
  * invalid leaves its "has" flag clear, so a partial write never clears other fields.
  *
