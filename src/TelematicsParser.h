@@ -15,15 +15,8 @@
 // bound a scan cost (E-25 (3), conn#39).
 constexpr size_t kTelematicsMaxWrite = 160;
 
-enum class TelematicsEventType : uint8_t { CONNECTION, DATA };
-
 struct TelematicsEvent {
-    TelematicsEventType type = TelematicsEventType::DATA;
-
-    // Valid when type == CONNECTION.
-    bool connected = false;
-
-    // Valid when type == DATA. Each field is applied in update() only if its
+    // Each field is applied in update() only if its
     // "has" flag is set, preserving the original "partial message" semantics
     // (e.g. a DIST-only write must not clear songTitle/artistName).
     bool hasSong = false;

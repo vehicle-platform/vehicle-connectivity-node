@@ -830,7 +830,6 @@ void test_telematics_parse_all_four_fields(void) {
     bool ok = false;
     TelematicsEvent evt = parseTelematics("SONG:Highway Star|ARTIST:Deep Purple|DIST:1234|ICON:7", ok);
     TEST_ASSERT_TRUE(ok);
-    TEST_ASSERT_EQUAL(TelematicsEventType::DATA, evt.type);
     TEST_ASSERT_TRUE(evt.hasSong);
     TEST_ASSERT_EQUAL_STRING("Highway Star", evt.songTitle);
     TEST_ASSERT_TRUE(evt.hasArtist);
